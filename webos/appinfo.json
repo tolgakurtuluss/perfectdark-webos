@@ -1,0 +1,11 @@
+{
+  "id": "com.tk.perfectdark",
+  "version": "0.0.2",
+  "vendor": "Perfect Dark PC port, unofficial webOS test build",
+  "type": "native",
+  "main": "pd",
+  "title": "Perfect Dark (port)",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "iconColor": "#1c2230"
+}

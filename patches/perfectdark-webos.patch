@@ -1,0 +1,892 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f5bb7eb..e7a2579 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -151,6 +151,18 @@ if(TARGET_IS_64BIT)
+   add_definitions(-DPLATFORM_64BIT=1)
+ endif()
+ 
++# LG webOS TV build (see webos/ for packaging)
++option(WEBOS "Build for LG webOS TVs" OFF)
++set(PD_WEBOS_VERSION "0.0.2" CACHE STRING "webOS package version")
++if(WEBOS)
++  add_definitions(-DPLATFORM_WEBOS=1 -DROMID_STR="${ROMID}" -DPD_WEBOS_VERSION="${PD_WEBOS_VERSION}")
++  set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
++  set(CMAKE_INSTALL_RPATH "$ORIGIN/lib")
++  # DT_RPATH, not DT_RUNPATH: the TV menu sets LD_LIBRARY_PATH with /usr/lib first,
++  # which beats RUNPATH and loads the TV's old SDL 2.0.10 instead of the bundled one
++  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--disable-new-dtags")
++endif()
++
+ # Compiler flags
+ 
+ # Include directories
+diff --git a/port/fast3d/gfx_opengl.cpp b/port/fast3d/gfx_opengl.cpp
+index db5cfbf..320d760 100644
+--- a/port/fast3d/gfx_opengl.cpp
++++ b/port/fast3d/gfx_opengl.cpp
+@@ -958,6 +958,11 @@ static void gfx_opengl_init(void) {
+         sysFatalError("Could not load OpenGL.\nReported SDL error: %s", SDL_GetError());
+     }
+ 
++#ifdef PLATFORM_WEBOS
++    sysLogPrintf(LOG_NOTE, "GL: %s | %s | %s | GLSL %s", (const char *)glGetString(GL_VENDOR),
++        (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION),
++        (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION));
++#endif
+     // check if we're using ES or core, which have more limited feature sets
+     int val = 0;
+     SDL_GL_GetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, &val);
+diff --git a/port/fast3d/gfx_sdl2.cpp b/port/fast3d/gfx_sdl2.cpp
+index f967cb8..01431ef 100644
+--- a/port/fast3d/gfx_sdl2.cpp
++++ b/port/fast3d/gfx_sdl2.cpp
+@@ -155,6 +155,11 @@ static void gfx_sdl_init(const struct GfxWindowInitSettings *set) {
+     };
+ 
+     u32 verstart = 1;
++#ifdef PLATFORM_WEBOS
++    // webOS TVs only have OpenGL ES (EGL); go straight to the ES 3.0 entry so we
++    // don't create and destroy a TV window for each desktop GL version first
++    verstart = 4;
++#endif
+     const u32 verend = sizeof(glver) / sizeof(*glver);
+     const char *verstr = sysArgGetString("--gl-version");
+     if (verstr && *verstr) {
+diff --git a/port/include/webos.h b/port/include/webos.h
+new file mode 100644
+index 0000000..f37465e
+--- /dev/null
++++ b/port/include/webos.h
+@@ -0,0 +1,20 @@
++#ifndef _IN_WEBOS_H
++#define _IN_WEBOS_H
++// LG webOS TV glue (only built with PLATFORM_WEBOS)
++#ifdef PLATFORM_WEBOS
++#ifdef __cplusplus
++extern "C" {
++#endif
++// first thing in main: log file, ROM from USB, writable data folder
++void webosPrepare(int *argc, const char ***argv);
++const char *webosDataDir(void);
++// what the USB ROM search found, for the "no ROM" error
++const char *webosRomReport(void);
++// logs key presses (first 300), controllers and window changes
++void webosLogEvent(const void *sdlEvent);
++void webosLogMemory(const char *when);
++#ifdef __cplusplus
++}
++#endif
++#endif
++#endif
+diff --git a/port/src/input.c b/port/src/input.c
+index 0adad35..a613580 100644
+--- a/port/src/input.c
++++ b/port/src/input.c
+@@ -11,6 +11,7 @@
+ #include "utils.h"
+ #include "system.h"
+ #include "fs.h"
++#include "webos.h"
+ 
+ #if !SDL_VERSION_ATLEAST(2, 0, 14)
+ // this was added in 2.0.14
+@@ -293,6 +294,15 @@ void inputSetDefaultKeyBinds(s32 cidx, s32 n64mode)
+ 				}
+ 			}
+ 		}
++#ifdef PLATFORM_WEBOS
++		// TV remote: arrows already move/steer the menu, OK accepts.
++		// Back cancels, the colour keys give fire, aim, reload and pause.
++		inputKeyBind(cidx, CK_B, -1, VK_KEYBOARD_BEGIN + SDL_SCANCODE_WEBOS_BACK);
++		inputKeyBind(cidx, CK_ZTRIG, -1, VK_KEYBOARD_BEGIN + SDL_SCANCODE_WEBOS_RED);
++		inputKeyBind(cidx, CK_RTRIG, -1, VK_KEYBOARD_BEGIN + SDL_SCANCODE_WEBOS_GREEN);
++		inputKeyBind(cidx, CK_X, -1, VK_KEYBOARD_BEGIN + SDL_SCANCODE_WEBOS_YELLOW);
++		inputKeyBind(cidx, CK_START, -1, VK_KEYBOARD_BEGIN + SDL_SCANCODE_WEBOS_BLUE);
++#endif
+ 	}
+ 
+ 	for (u32 i = 0; i < numjoybinds; ++i) {
+@@ -470,6 +480,9 @@ static inline void inputInitAllControllers(void)
+ 
+ static int inputEventFilter(void *data, SDL_Event *event)
+ {
++#ifdef PLATFORM_WEBOS
++	webosLogEvent(event);
++#endif
+ 	switch (event->type) {
+ 		case SDL_CONTROLLERDEVICEADDED:
+ 			for (s32 i = firstController; i < INPUT_MAX_CONTROLLERS; ++i) {
+diff --git a/port/src/main.c b/port/src/main.c
+index c8b959e..d32db99 100644
+--- a/port/src/main.c
++++ b/port/src/main.c
+@@ -17,6 +17,7 @@
+ #include "mod.h"
+ #include "system.h"
+ #include "utils.h"
++#include "webos.h"
+ 
+ u32 g_OsMemSize = 0;
+ s32 g_OsMemSizeMb = 16;
+@@ -95,6 +96,9 @@ static void cleanup(void)
+ 
+ int main(int argc, const char **argv)
+ {
++#ifdef PLATFORM_WEBOS
++	webosPrepare(&argc, &argv);
++#endif
+ 	sysInitArgs(argc, argv);
+ 
+ 	if (!sysArgCheck("--no-crash-handler")) {
+@@ -131,6 +135,9 @@ int main(int argc, const char **argv)
+ 
+ 	sysLogPrintf(LOG_NOTE, "memp heap at %p - %p", g_MempHeap, g_MempHeap + g_MempHeapSize);
+ 	sysLogPrintf(LOG_NOTE, "rom  file at %p - %p", g_RomFile, g_RomFile + g_RomFileSize);
++#ifdef PLATFORM_WEBOS
++	webosLogMemory("after loading the ROM");
++#endif
+ 
+ 	g_SndDisabled = sysArgCheck("--no-sound");
+ 
+diff --git a/port/src/mixer.c b/port/src/mixer.c
+index 1a42ae2..d279f2f 100644
+--- a/port/src/mixer.c
++++ b/port/src/mixer.c
+@@ -6,6 +6,10 @@
+ #include "mixer.h"
+ #include "platform.h"
+ 
++#if defined(__arm__) && !defined(__aarch64__)
++// webOS port: clang's 32-bit ARM backend cannot build minimp3's NEON path
++#define MINIMP3_NO_SIMD
++#endif
+ #define MINIMP3_IMPLEMENTATION
+ #include "external/minimp3.h"
+ 
+@@ -13,7 +17,7 @@
+ #include <immintrin.h>
+ #define HAS_SSE41 1
+ #define HAS_NEON 0
+-#elif __ARM_NEON
++#elif defined(__ARM_NEON) && defined(__aarch64__) // webOS port: the NEON code uses AArch64-only intrinsics
+ #include <arm_neon.h>
+ #define HAS_SSE41 0
+ #define HAS_NEON 1
+diff --git a/port/src/romdata.c b/port/src/romdata.c
+index a8e3f5b..16f2e3e 100644
+--- a/port/src/romdata.c
++++ b/port/src/romdata.c
+@@ -5,6 +5,7 @@
+ #include <ctype.h>
+ #include <PR/ultratypes.h>
+ #include "lib/rzip.h"
++#include "webos.h"
+ #include "romdata.h"
+ #include "fs.h"
+ #include "system.h"
+@@ -195,7 +196,15 @@ static inline void romdataLoadRom(void)
+ 	g_RomFile = fsFileLoad(romName, &g_RomFileSize);
+ 
+ 	if (!g_RomFile) {
++#ifdef PLATFORM_WEBOS
++		sysFatalError("Could not open ROM file %s in %s.\n"
++			"This build needs the US NTSC final (Rev 1 / v1.1) Perfect Dark ROM,\n"
++			"md5 e03b088b6ac9e0080440efed07c1e40f, exactly 32 MB (.z64, .v64 or .n64),\n"
++			"on a USB stick in the top folder or a folder named perfectdark.\n"
++			"USB search result:\n%s", romName, fsFullPath(""), webosRomReport());
++#else
+ 		sysFatalError("Could not open ROM file %s.\nEnsure that it is in the %s directory.", romName, fsFullPath(""));
++#endif
+ 	}
+ 
+ 	// zips are not guaranteed to start with PK, but might as well at least try
+diff --git a/port/src/video.c b/port/src/video.c
+index 8bc3e91..8ac7797 100644
+--- a/port/src/video.c
++++ b/port/src/video.c
+@@ -18,6 +18,13 @@
+ #define DEFAULT_VID_HEIGHT 720
+ #define DEFAULT_VID_FULLSCREEN true
+ #define DEFAULT_VID_FULLSCREEN_EXCLUSIVE true
++#elif defined(PLATFORM_WEBOS)
++// webOS TVs: a 960x540 window that the TV scales to the whole screen keeps the
++// GPU load low; fullscreen squeezed the picture in the SRB2 port
++#define DEFAULT_VID_WIDTH 960
++#define DEFAULT_VID_HEIGHT 540
++#define DEFAULT_VID_FULLSCREEN false
++#define DEFAULT_VID_FULLSCREEN_EXCLUSIVE false
+ #else
+ #define DEFAULT_VID_WIDTH 640
+ #define DEFAULT_VID_HEIGHT 480
+diff --git a/port/src/webos.c b/port/src/webos.c
+new file mode 100644
+index 0000000..fc260ac
+--- /dev/null
++++ b/port/src/webos.c
+@@ -0,0 +1,665 @@
++// LG webOS TV glue for the Perfect Dark port (only built with PLATFORM_WEBOS).
++//
++// The package holds only the program. The player brings their own ROM on a
++// USB stick; this file finds it, checks it, and copies it into the app's data
++// folder, sets up a log file and points the game at writable folders.
++#ifdef PLATFORM_WEBOS
++#define _GNU_SOURCE
++
++#include <stdio.h>
++#include <stdarg.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdint.h>
++#include <time.h>
++#include <errno.h>
++#include <dirent.h>
++#include <unistd.h>
++#include <limits.h>
++#include <sys/stat.h>
++#include <sys/statvfs.h>
++#include <sys/utsname.h>
++#include <SDL.h>
++#include "webos.h"
++
++#define ROM_NAME "pd." ROMID_STR ".z64"
++#define WEBOS_ROM_BYTES (32 * 1024 * 1024)
++
++static char dataDir[PATH_MAX];
++static char romReport[1536]; // short summary for the "no ROM" error
++
++static void reportAdd(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
++static void reportAdd(const char *fmt, ...)
++{
++	size_t used = strlen(romReport);
++	if (used + 4 >= sizeof(romReport)) {
++		return;
++	}
++	va_list ap;
++	va_start(ap, fmt);
++	vsnprintf(romReport + used, sizeof(romReport) - used, fmt, ap);
++	va_end(ap);
++}
++
++// md5 of each known Perfect Dark N64 dump (after conversion to .z64)
++static const char *knownRomName(const char *md5)
++{
++	static const char *const known[][2] = {
++		{ "e03b088b6ac9e0080440efed07c1e40f", "US NTSC final (Rev 1 / v1.1)" },
++		{ "7f4171b0c8d17815be37913f535e4e93", "US NTSC 1.0 (first release)" },
++		{ "d9b5cd305d228424891ce38e71bc9213", "PAL final (Europe)" },
++		{ "538d2b75945eae069b29c46193e74790", "Japanese final" },
++	};
++	for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); ++i) {
++		if (!strcmp(md5, known[i][0])) {
++			return known[i][1];
++		}
++	}
++	return NULL;
++}
++static const char *newArgv[64];
++
++/* ---------- small helpers ---------- */
++
++static void logLine(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
++static void logLine(const char *fmt, ...)
++{
++	va_list ap;
++	va_start(ap, fmt);
++	fputs("webOS: ", stderr);
++	vfprintf(stderr, fmt, ap);
++	fputc('\n', stderr);
++	va_end(ap);
++}
++
++static void exeDir(char *out, size_t len)
++{
++	ssize_t n = readlink("/proc/self/exe", out, len - 1);
++	if (n <= 0) {
++		snprintf(out, len, ".");
++		return;
++	}
++	out[n] = 0;
++	char *slash = strrchr(out, '/');
++	if (slash) {
++		*slash = 0;
++	}
++}
++
++static long fileSize(const char *path)
++{
++	struct stat st;
++	if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
++		return -1;
++	}
++	return (long)st.st_size;
++}
++
++static void logFileLines(const char *path, const char *const *prefixes)
++{
++	FILE *f = fopen(path, "r");
++	if (!f) {
++		return;
++	}
++	char line[512];
++	while (fgets(line, sizeof(line), f)) {
++		for (const char *const *p = prefixes; *p; ++p) {
++			if (!strncmp(line, *p, strlen(*p))) {
++				line[strcspn(line, "\r\n")] = 0;
++				logLine("%s", line);
++				break;
++			}
++		}
++	}
++	fclose(f);
++}
++
++void webosLogMemory(const char *when)
++{
++	static const char *const keys[] = { "MemTotal:", "MemFree:", "MemAvailable:", "SwapTotal:", NULL };
++	static const char *const self[] = { "VmRSS:", "VmPeak:", NULL };
++	logLine("memory %s:", when);
++	logFileLines("/proc/meminfo", keys);
++	logFileLines("/proc/self/status", self);
++}
++
++/* ---------- MD5 (RFC 1321) ---------- */
++
++typedef struct {
++	uint32_t a, b, c, d;
++	uint64_t len;
++	uint8_t buf[64];
++	uint32_t used;
++} md5ctx;
++
++static const uint32_t md5K[64] = {
++	0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
++	0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
++	0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
++	0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
++	0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
++	0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
++	0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
++	0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
++};
++static const uint8_t md5R[64] = {
++	7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
++	5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
++	4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
++	6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
++};
++
++static void md5Block(md5ctx *c, const uint8_t *p)
++{
++	uint32_t m[16];
++	for (int i = 0; i < 16; ++i) {
++		m[i] = (uint32_t)p[i * 4] | ((uint32_t)p[i * 4 + 1] << 8) | ((uint32_t)p[i * 4 + 2] << 16) | ((uint32_t)p[i * 4 + 3] << 24);
++	}
++	uint32_t a = c->a, b = c->b, cc = c->c, d = c->d;
++	for (int i = 0; i < 64; ++i) {
++		uint32_t f;
++		int g;
++		if (i < 16) { f = (b & cc) | (~b & d); g = i; }
++		else if (i < 32) { f = (d & b) | (~d & cc); g = (5 * i + 1) & 15; }
++		else if (i < 48) { f = b ^ cc ^ d; g = (3 * i + 5) & 15; }
++		else { f = cc ^ (b | ~d); g = (7 * i) & 15; }
++		uint32_t t = d;
++		d = cc;
++		cc = b;
++		uint32_t x = a + f + md5K[i] + m[g];
++		b = b + ((x << md5R[i]) | (x >> (32 - md5R[i])));
++		a = t;
++	}
++	c->a += a; c->b += b; c->c += cc; c->d += d;
++}
++
++static void md5Init(md5ctx *c)
++{
++	c->a = 0x67452301; c->b = 0xefcdab89; c->c = 0x98badcfe; c->d = 0x10325476;
++	c->len = 0; c->used = 0;
++}
++
++static void md5Update(md5ctx *c, const uint8_t *p, size_t n)
++{
++	c->len += n;
++	while (n) {
++		uint32_t take = 64 - c->used;
++		if (take > n) take = (uint32_t)n;
++		memcpy(c->buf + c->used, p, take);
++		c->used += take; p += take; n -= take;
++		if (c->used == 64) { md5Block(c, c->buf); c->used = 0; }
++	}
++}
++
++static void md5Final(md5ctx *c, char out[33])
++{
++	uint64_t bits = c->len * 8;
++	uint8_t pad = 0x80, zero = 0;
++	md5Update(c, &pad, 1);
++	while (c->used != 56) md5Update(c, &zero, 1);
++	uint8_t lenb[8];
++	for (int i = 0; i < 8; ++i) lenb[i] = (uint8_t)(bits >> (8 * i));
++	md5Update(c, lenb, 8);
++	const uint32_t v[4] = { c->a, c->b, c->c, c->d };
++	for (int i = 0; i < 16; ++i) {
++		sprintf(out + i * 2, "%02x", (v[i / 4] >> (8 * (i % 4))) & 0xff);
++	}
++	out[32] = 0;
++}
++
++/* ---------- ROM import ---------- */
++
++// md5 of the big-endian (.z64) ROM this executable was built for
++static const char *expectedMd5(void)
++{
++#ifdef WEBOS_SELFTEST
++	if (getenv("PD_WEBOS_TEST_MD5")) return getenv("PD_WEBOS_TEST_MD5");
++#endif
++#if VERSION == 2
++	return "e03b088b6ac9e0080440efed07c1e40f"; // ntsc-final
++#elif VERSION == 4
++	return "d9b5cd305d228424891ce38e71bc9213"; // pal-final
++#elif VERSION == 5
++	return "538d2b75945eae069b29c46193e74790"; // jpn-final
++#else
++	return "";
++#endif
++}
++
++// N64 ROMs come in three byte orders; the port wants .z64 (big-endian)
++static int toZ64(uint8_t *rom, size_t len)
++{
++	if (rom[0] == 0x80 && rom[1] == 0x37 && rom[2] == 0x12 && rom[3] == 0x40) {
++		return 1; // already .z64
++	}
++	if (rom[0] == 0x37 && rom[1] == 0x80 && rom[2] == 0x40 && rom[3] == 0x12) {
++		for (size_t i = 0; i + 1 < len; i += 2) { // .v64: 16-bit swapped
++			uint8_t t = rom[i]; rom[i] = rom[i + 1]; rom[i + 1] = t;
++		}
++		logLine("  byte order .v64, converted");
++		return 1;
++	}
++	if (rom[0] == 0x40 && rom[1] == 0x12 && rom[2] == 0x37 && rom[3] == 0x80) {
++		for (size_t i = 0; i + 3 < len; i += 4) { // .n64: 32-bit little-endian
++			uint8_t t0 = rom[i], t1 = rom[i + 1];
++			rom[i] = rom[i + 3]; rom[i + 1] = rom[i + 2]; rom[i + 2] = t1; rom[i + 3] = t0;
++		}
++		logLine("  byte order .n64, converted");
++		return 1;
++	}
++	return 0;
++}
++
++static int writeAtomic(const char *dst, const uint8_t *data, size_t len)
++{
++	char tmp[PATH_MAX];
++	snprintf(tmp, sizeof(tmp), "%s.part", dst);
++	FILE *f = fopen(tmp, "wb");
++	if (!f) {
++		logLine("  cannot write %s: %s", tmp, strerror(errno));
++		return 0;
++	}
++	size_t w = fwrite(data, 1, len, f);
++	int ok = (w == len) && (fflush(f) == 0);
++	fsync(fileno(f));
++	fclose(f);
++	if (!ok || rename(tmp, dst) != 0) {
++		logLine("  writing %s failed: %s", dst, strerror(errno));
++		remove(tmp);
++		return 0;
++	}
++	return 1;
++}
++
++static int hasRomExt(const char *name)
++{
++	const char *dot = strrchr(name, '.');
++	return dot && (!strcasecmp(dot, ".z64") || !strcasecmp(dot, ".n64") || !strcasecmp(dot, ".v64"));
++}
++
++// returns 1 when the right ROM was found and copied
++static int tryRomCandidate(const char *path, uint8_t *buf)
++{
++	const long sz = fileSize(path);
++	if (sz != WEBOS_ROM_BYTES) {
++		const char *base = strrchr(path, '/');
++		logLine("skipping %s: %ld bytes, a Perfect Dark ROM is exactly 32 MB", path, sz);
++		reportAdd("- %s: %ld bytes, not 32 MB\n", base ? base + 1 : path, sz);
++		return 0;
++	}
++	FILE *f = fopen(path, "rb");
++	if (!f) {
++		logLine("  cannot open %s: %s", path, strerror(errno));
++		return 0;
++	}
++	size_t got = fread(buf, 1, WEBOS_ROM_BYTES, f);
++	fclose(f);
++	if (got != WEBOS_ROM_BYTES) {
++		logLine("  short read on %s", path);
++		return 0;
++	}
++	logLine("checking %s", path);
++	if (!toZ64(buf, WEBOS_ROM_BYTES)) {
++		logLine("  not an N64 ROM (unknown header), skipped");
++		return 0;
++	}
++	md5ctx c;
++	char md5[33];
++	md5Init(&c);
++	md5Update(&c, buf, WEBOS_ROM_BYTES);
++	md5Final(&c, md5);
++	const char *kind = knownRomName(md5);
++	logLine("  md5 %s = %s (this build needs %s)", md5, kind ? kind : "unknown dump", expectedMd5());
++	const char *base = strrchr(path, '/');
++	reportAdd("- %s: %s\n", base ? base + 1 : path, kind ? kind : "unknown or modified dump");
++	if (strcmp(md5, expectedMd5()) != 0) {
++		logLine("  not the " ROMID_STR " Perfect Dark ROM, skipped");
++		return 0;
++	}
++	char dst[PATH_MAX];
++	snprintf(dst, sizeof(dst), "%s/%s", dataDir, ROM_NAME);
++	if (!writeAtomic(dst, buf, WEBOS_ROM_BYTES)) {
++		return 0;
++	}
++	logLine("  copied to %s", dst);
++	return 1;
++}
++
++static int scanDirForRom(const char *dir, uint8_t *buf)
++{
++	DIR *d = opendir(dir);
++	if (!d) {
++		return 0;
++	}
++	int found = 0;
++	struct dirent *e;
++	while (!found && (e = readdir(d))) {
++		if (e->d_name[0] == '.' || !hasRomExt(e->d_name)) {
++			continue;
++		}
++		char path[PATH_MAX];
++		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
++		found = tryRomCandidate(path, buf);
++	}
++	closedir(d);
++	return found;
++}
++
++static void copyGbcIfPresent(const char *dir)
++{
++	char src[PATH_MAX], dst[PATH_MAX];
++	snprintf(src, sizeof(src), "%s/pd.gbc", dir);
++	long sz = fileSize(src);
++	if (sz <= 0 || sz > 8 * 1024 * 1024) {
++		return;
++	}
++	snprintf(dst, sizeof(dst), "%s/pd.gbc", dataDir);
++	if (fileSize(dst) == sz) {
++		return;
++	}
++	uint8_t *b = malloc((size_t)sz);
++	FILE *f = b ? fopen(src, "rb") : NULL;
++	if (f && fread(b, 1, (size_t)sz, f) == (size_t)sz && writeAtomic(dst, b, (size_t)sz)) {
++		logLine("copied optional pd.gbc from %s", dir);
++	}
++	if (f) fclose(f);
++	free(b);
++}
++
++// webOS mounts USB sticks at /tmp/usb/sdX/sdXN. We look in the top folder and
++// in folders named "perfectdark", "perfect_dark", "pd" and "data".
++static void importRomFromUsb(void)
++{
++	static const char *const sub[] = { "", "/perfectdark", "/perfect_dark", "/PerfectDark", "/pd", "/data", NULL };
++	char romPath[PATH_MAX];
++	snprintf(romPath, sizeof(romPath), "%s/%s", dataDir, ROM_NAME);
++	const int haveRom = fileSize(romPath) == WEBOS_ROM_BYTES;
++
++	DIR *usb = opendir("/tmp/usb");
++	if (!usb) {
++		reportAdd("No USB stick was found (/tmp/usb is missing).\n");
++		logLine("no USB storage found (/tmp/usb missing)%s", haveRom ? ", using the ROM already copied" : "");
++		return;
++	}
++	uint8_t *buf = NULL;
++	int found = 0;
++	struct dirent *dev;
++	while (!found && (dev = readdir(usb))) {
++		if (dev->d_name[0] == '.') continue;
++		char devPath[PATH_MAX];
++		snprintf(devPath, sizeof(devPath), "/tmp/usb/%s", dev->d_name);
++		DIR *dd = opendir(devPath);
++		if (!dd) continue;
++		struct dirent *part;
++		while (!found && (part = readdir(dd))) {
++			if (part->d_name[0] == '.') continue;
++			for (int i = 0; sub[i] && !found; ++i) {
++				char dir[PATH_MAX];
++				snprintf(dir, sizeof(dir), "%s/%s%s", devPath, part->d_name, sub[i]);
++				struct stat st;
++				if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
++				logLine("looking on USB in %s", dir);
++				copyGbcIfPresent(dir);
++				if (haveRom) continue; // keep the copy we already have; only look for pd.gbc
++				if (!buf) {
++					buf = malloc(WEBOS_ROM_BYTES);
++					if (!buf) { logLine("out of memory for ROM check"); break; }
++				}
++				found = scanDirForRom(dir, buf);
++			}
++		}
++		closedir(dd);
++	}
++	closedir(usb);
++	free(buf);
++	if (haveRom) {
++		logLine("ROM already in the data folder");
++	} else if (!found) {
++		logLine("no matching ROM found on USB; the game will say it cannot find " ROM_NAME);
++		if (!romReport[0]) {
++			reportAdd("No .z64/.v64/.n64 file was found on a USB stick.\n");
++		}
++	}
++}
++
++/* ---------- entry ---------- */
++
++static void logSystem(const char *appDir)
++{
++	struct utsname u;
++	if (uname(&u) == 0) {
++		logLine("kernel %s %s %s", u.sysname, u.release, u.machine);
++	}
++	static const char *const osKeys[] = { "", NULL };
++	FILE *f = fopen("/var/run/nyx/os_info.json", "r");
++	if (f) {
++		char line[4096];
++		size_t n = fread(line, 1, sizeof(line) - 1, f);
++		line[n] = 0;
++		fclose(f);
++		const char *keys[] = { "\"webos_release\"", "\"webos_name\"", "\"core_os_release\"", NULL };
++		for (int i = 0; keys[i]; ++i) {
++			char *p = strstr(line, keys[i]);
++			if (p) {
++				char *end = strchr(p, ',');
++				char *nl = strchr(p, '\n');
++				if (nl && (!end || nl < end)) end = nl;
++				if (end) *end = 0;
++				logLine("%s", p);
++				if (end) *end = ',';
++			}
++		}
++	} else {
++		logFileLines("/etc/starfish-release", osKeys);
++	}
++	const char *appid = getenv("APPID");
++	logLine("app dir %s, APPID %s", appDir, appid ? appid : "(not set)");
++	struct statvfs vfs;
++	if (statvfs(dataDir, &vfs) == 0) {
++		logLine("free space in data folder: %llu MB", (unsigned long long)vfs.f_bavail * vfs.f_frsize / (1024 * 1024));
++	}
++	SDL_version v;
++	SDL_GetVersion(&v);
++	logLine("SDL %d.%d.%d loaded (built against %d.%d.%d)", v.major, v.minor, v.patch,
++		SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_PATCHLEVEL);
++	webosLogMemory("at start");
++}
++
++// can we create and remove a file in dir?
++static int dirWritable(const char *dir)
++{
++	char probe[PATH_MAX];
++	snprintf(probe, sizeof(probe), "%s/.pd-write-test", dir);
++	FILE *f = fopen(probe, "wb");
++	if (!f) {
++		return 0;
++	}
++	fclose(f);
++	remove(probe);
++	return 1;
++}
++
++// as root, open up a data folder (and the files we put in it) that an earlier
++// root run left unwritable for the app user
++static void openUpDataDir(const char *dir)
++{
++	chmod(dir, 0777);
++	DIR *d = opendir(dir);
++	if (!d) {
++		return;
++	}
++	struct dirent *e;
++	while ((e = readdir(d))) {
++		if (e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2]))) {
++			continue;
++		}
++		char p[PATH_MAX];
++		snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
++		struct stat st;
++		if (stat(p, &st) == 0) {
++			chmod(p, S_ISDIR(st.st_mode) ? 0777 : 0666);
++		}
++	}
++	closedir(d);
++}
++
++// First writable choice wins: $PD_WEBOS_DATA, <app>/data, $HOME/perfectdark,
++// /media/developer/temp/perfectdark, /tmp/perfectdark (lost on reboot).
++static void pickDataDir(const char *appDir, int asRoot, char *probeLog, size_t probeLen)
++{
++	char cand[6][PATH_MAX];
++	int n = 0;
++	const char *env = getenv("PD_WEBOS_DATA");
++	if (env && *env) snprintf(cand[n++], PATH_MAX, "%s", env);
++	snprintf(cand[n++], PATH_MAX, "%s/data", appDir);
++	const char *home = getenv("HOME");
++	if (home && *home && strcmp(home, "/")) snprintf(cand[n++], PATH_MAX, "%s/perfectdark", home);
++	snprintf(cand[n++], PATH_MAX, "/media/developer/temp/perfectdark");
++	snprintf(cand[n++], PATH_MAX, "/tmp/perfectdark");
++	for (int i = 0; i < n; ++i) {
++		mkdir(cand[i], 0777);
++		if (asRoot) {
++			openUpDataDir(cand[i]);
++		}
++		if (dirWritable(cand[i])) {
++			snprintf(dataDir, sizeof(dataDir), "%s", cand[i]);
++			return;
++		}
++		struct stat st;
++		size_t used = strlen(probeLog);
++		if (stat(cand[i], &st) == 0) {
++			snprintf(probeLog + used, probeLen - used, "webOS: data folder %s is not writable (owner uid %d, mode %o), trying the next one\n",
++				cand[i], (int)st.st_uid, (unsigned)(st.st_mode & 0777));
++		} else {
++			snprintf(probeLog + used, probeLen - used, "webOS: cannot create data folder %s: %s\n", cand[i], strerror(errno));
++		}
++	}
++	snprintf(dataDir, sizeof(dataDir), "%s", cand[n - 1]); // nothing worked; the log will show why
++}
++
++const char *webosRomReport(void)
++{
++	return romReport;
++}
++
++void webosPrepare(int *argc, const char ***argv)
++{
++	char appDir[PATH_MAX];
++	exeDir(appDir, sizeof(appDir));
++
++	const int asRoot = (geteuid() == 0);
++	if (asRoot) {
++		// started by hand as root (SSH): keep everything we create writable
++		// for the app user the TV menu starts us as
++		umask(0);
++	}
++	char probeLog[2048];
++	probeLog[0] = 0;
++	pickDataDir(appDir, asRoot, probeLog, sizeof(probeLog));
++
++	char logPath[PATH_MAX], oldPath[PATH_MAX];
++	snprintf(logPath, sizeof(logPath), "%s/pd-webos.log", dataDir);
++	snprintf(oldPath, sizeof(oldPath), "%s/pd-webos.previous.log", dataDir);
++	rename(logPath, oldPath);
++	if (freopen(logPath, "w", stderr)) {
++		setvbuf(stderr, NULL, _IOLBF, 0);
++	}
++	if (freopen(logPath, "a", stdout)) {
++		setvbuf(stdout, NULL, _IOLBF, 0);
++	}
++
++	time_t now = time(NULL);
++	fprintf(stderr, "Perfect Dark webOS test build %s (port %s), %s", PD_WEBOS_VERSION, VERSION_HASH, ctime(&now));
++	logLine("uid %d euid %d gid %d", (int)getuid(), (int)geteuid(), (int)getgid());
++	if (probeLog[0]) {
++		fputs(probeLog, stderr);
++	}
++	logLine("data folder: %s", dataDir);
++	for (int i = 1; i < *argc; ++i) {
++		logLine("launch arg %d: %.300s", i, (*argv)[i]);
++	}
++	logSystem(appDir);
++	importRomFromUsb();
++
++	if (chdir(dataDir) != 0) {
++		logLine("chdir to data folder failed: %s", strerror(errno));
++	}
++
++	// webOS hands the app one JSON argument; the game ignores it. Point the
++	// game at the writable data folder for the ROM, pd.ini and saves.
++	int n = 0;
++	newArgv[n++] = (*argv)[0];
++	for (int i = 1; i < *argc && n < 50; ++i) {
++		newArgv[n++] = (*argv)[i];
++	}
++	newArgv[n++] = "--basedir";
++	newArgv[n++] = dataDir;
++	newArgv[n++] = "--savedir";
++	newArgv[n++] = dataDir;
++	newArgv[n] = NULL;
++	*argc = n;
++	*argv = newArgv;
++
++	// Let the game see the Back key instead of webOS opening the launcher.
++	SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_BACK, "true");
++	SDL_SetHint(SDL_HINT_WEBOS_CURSOR_SLEEP_TIME, "2000");
++}
++
++const char *webosDataDir(void)
++{
++	return dataDir;
++}
++
++// Input logging: the first key presses and every controller, so a log tells
++// us what the remote and gamepads send.
++void webosLogEvent(const void *ev)
++{
++	static int keysLogged = 0;
++	const SDL_Event *e = (const SDL_Event *)ev;
++	switch (e->type) {
++		case SDL_KEYDOWN:
++			if (!e->key.repeat && keysLogged < 300) {
++				++keysLogged;
++				logLine("key down scancode %d (%s) keycode %d", (int)e->key.keysym.scancode,
++					SDL_GetScancodeName(e->key.keysym.scancode), (int)e->key.keysym.sym);
++			}
++			break;
++		case SDL_JOYDEVICEADDED: {
++			char guid[64];
++			SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(e->jdevice.which), guid, sizeof(guid));
++			logLine("joystick added #%d: %s, guid %s, gamecontroller %s", e->jdevice.which,
++				SDL_JoystickNameForIndex(e->jdevice.which), guid,
++				SDL_IsGameController(e->jdevice.which) ? "yes" : "no");
++			break;
++		}
++		case SDL_JOYDEVICEREMOVED:
++			logLine("joystick removed (instance %d)", e->jdevice.which);
++			break;
++		case SDL_CONTROLLERDEVICEADDED:
++			logLine("game controller opened #%d", e->cdevice.which);
++			break;
++		case SDL_CONTROLLERBUTTONDOWN:
++			if (keysLogged < 300) {
++				++keysLogged;
++				logLine("pad button %d (%s)", e->cbutton.button,
++					SDL_GameControllerGetStringForButton((SDL_GameControllerButton)e->cbutton.button));
++			}
++			break;
++		case SDL_WINDOWEVENT:
++			if (e->window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e->window.event == SDL_WINDOWEVENT_RESIZED) {
++				logLine("window size %d x %d", e->window.data1, e->window.data2);
++			} else if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
++				logLine("window lost focus");
++			} else if (e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
++				logLine("window got focus");
++			}
++			break;
++		case SDL_QUIT:
++			logLine("quit requested");
++			break;
++		default:
++			break;
++	}
++}
++
++#endif
