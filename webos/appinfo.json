@@ -1,6 +1,6 @@
 {
   "id": "com.tk.perfectdark",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "vendor": "Perfect Dark PC port, unofficial webOS test build",
   "type": "native",
   "main": "pd",

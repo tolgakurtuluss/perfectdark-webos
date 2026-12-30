@@ -32,7 +32,9 @@ Optional: put `pd.gbc` (the Game Boy Color game) next to the ROM to unlock some 
 
 ## Controls
 
-A gamepad works like an Xbox pad on the PC port. On the TV remote:
+A gamepad works like an Xbox pad on the PC port. The package carries the community gamepad list ([SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB)), so DualSense, DualShock, Xbox, Switch Pro, Logitech and hundreds of other USB and Bluetooth pads are recognised. A pad that isn't in the list gets a common generic layout, and you can change its buttons in the game's controls menu. To add your own mappings, put a `gamecontrollerdb.txt` in the data folder. The log names every pad, how it was recognised and the first 40 buttons pressed. The TV remote is not taken as a gamepad.
+
+On the TV remote:
 
 | Remote | Action |
 |---|---|
@@ -69,6 +71,7 @@ scripts/build.sh
 
 What the patch changes:
 - webOS glue in `port/src/webos.c`: data folder choice, log file, ROM import from USB with md5 check and byte-order conversion, remote keys, input and memory logging.
+- Gamepads in `port/src/webos_pads.c`: loads the community list's Linux lines (SDL-webOS calls its platform "webOS", so SDL would skip them), gives unknown pads a generic layout, skips the TV's remotes and virtual pads, and logs each pad.
 - An OpenGL ES 3.0 context is requested first, with a 960x540 windowed default.
 - The NEON paths in the audio mixer and minimp3 are turned off on 32-bit ARM (AArch64-only intrinsics and a clang backend crash).
 - A `WEBOS` CMake option with an `$ORIGIN/lib` rpath. `scripts/runpath-to-rpath.py` turns Zig's DT_RUNPATH into DT_RPATH, because webOS lists `/usr/lib` first in `LD_LIBRARY_PATH`.
