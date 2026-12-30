@@ -955,10 +955,10 @@ index 0000000..a8be50c
 +#endif
 diff --git a/port/src/webos_pads.c b/port/src/webos_pads.c
 new file mode 100644
-index 0000000..df6e1e2
+index 0000000..78329f9
 --- /dev/null
 +++ b/port/src/webos_pads.c
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,256 @@
 +#ifdef PLATFORM_WEBOS
 +/*
 + * Gamepads on LG webOS TVs (SDL2). See webos_pads.h.
@@ -1009,7 +1009,8 @@ index 0000000..df6e1e2
 +static int pads_load_db(const char *path)
 +{
 +	size_t size = 0;
-+	char *data = (char *)SDL_LoadFile(path, &size);
++	/* SDL_LoadFile_RW: SDL 2.0.6 and later, so the TV's own SDL can run it too */
++	char *data = (char *)SDL_LoadFile_RW(SDL_RWFromFile(path, "rb"), &size, 1);
 +	char *line;
 +	int added = 0;
 +	if (!data) {
