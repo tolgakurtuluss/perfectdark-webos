@@ -10,6 +10,10 @@ WORK=${WORK:-$ROOT/build}
 UPSTREAM_URL=https://github.com/fgsfdsfgs/perfect_dark
 UPSTREAM_REV=a4b58e6dd14d5842d588e9841efa8bceb8b86fc3
 ZLIB_TAG=v1.3.1
+# community gamepad list (mdqinc/SDL_GameControllerDB), packed next to the program
+GCDB_REV=ad9777100860e892d4970b7061e0efddd08f9f8a
+GCDB_SHA256=c1f20cc2d80da42dcd056aaa95b4f1f1faa40eee7bb1bc8584b9633919b913b8
+GCDB_LICENSE_SHA256=97f35b302b361680ec1e891e95d2d52097bb95abff361434916d99dc1305f127
 PY=${ZIG_PYTHON:-python3}
 VER=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$ROOT/webos/appinfo.json")
 J=$(nproc)
@@ -45,6 +49,16 @@ if [ ! -f "$SYS/lib/libz.a" ]; then
 fi
 cp -r "$ROOT/third_party/sdl2-webos/include/SDL2" "$SYS/include/"
 cp "$ROOT/third_party/sdl2-webos/lib/libSDL2-2.0.so.0" "$SYS/lib/"
+
+# 2b. the community gamepad list and its license, at a pinned commit
+GCDB=$WORK/gamecontrollerdb; mkdir -p "$GCDB"
+for f in gamecontrollerdb.txt:$GCDB_SHA256 LICENSE:$GCDB_LICENSE_SHA256; do
+  name=${f%%:*}; sum=${f##*:}
+  if ! echo "$sum  $GCDB/$name" | sha256sum -c --status - 2>/dev/null; then
+    curl -fsSL -o "$GCDB/$name" "https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/$GCDB_REV/$name"
+    echo "$sum  $GCDB/$name" | sha256sum -c -
+  fi
+done
 
 # 3. upstream port at a pinned commit + webOS patch
 SRC=$WORK/perfect_dark

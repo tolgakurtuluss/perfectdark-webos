@@ -1,4 +1,4 @@
-Perfect Dark port - LG webOS TV test build 0.0.2 (unofficial)
+Perfect Dark port - LG webOS TV test build 0.0.3 (unofficial)
 
 Built from the open-source PC port at github.com/fgsfdsfgs/perfect_dark
 (commit a4b58e6) for 32-bit ARM webOS TVs. This package holds only the
@@ -14,9 +14,14 @@ program. It contains no ROM and no game data: you bring your own ROM.
    Optional: pd.gbc (the Game Boy Color game) next to the ROM unlocks some
    cheats, like the Transfer Pak did.
 
-Controls: a gamepad is recommended. On the remote, the arrows move (and
-navigate menus), OK accepts, Back cancels, Red fires, Green aims,
-Yellow reloads, Blue pauses.
+Controls: a gamepad is recommended. DualSense, DualShock, Xbox, Switch Pro,
+Logitech and hundreds of other USB and Bluetooth pads are recognised from
+the community list packed with the app (gamecontrollerdb.txt). A pad that
+isn't in the list gets a generic layout; change its buttons in the game's
+controls menu. Your own gamecontrollerdb.txt in the data folder is loaded
+too. The log names each pad and how it was recognised.
+On the remote, the arrows move (and navigate menus), OK accepts, Back
+cancels, Red fires, Green aims, Yellow reloads, Blue pauses.
 
 The data folder is <app folder>/data. It holds the ROM copy, pd.ini
 (settings), saves and the log files pd-webos.log and pd-webos.previous.log.
